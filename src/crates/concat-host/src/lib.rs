@@ -57,11 +57,13 @@ pub mod preview;
 #[cfg(test)]
 mod project_save_tests;
 pub mod projects;
+pub mod prompter;
 pub mod record;
 pub mod reverse;
 mod route;
 pub mod session;
 pub mod sounds;
+pub mod speaker;
 pub mod srt;
 pub mod stabilize;
 pub mod templates;

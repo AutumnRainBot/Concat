@@ -98,6 +98,7 @@ import { CaptionCardFrame, CaptionList, CaptionRowData, CaptionStyleCard, Captio
 import { Meters } from "timeline/vu-meter.slint";
 import { MotionPose, MotionTile, MotionTiles } from "inspector/motion-picker.slint";
 import { Workspace } from "workspace/workspace.slint";
+import { Prompter, PrompterLine, PrompterRow, PrompterSheet, PrompterSpan, PrompterWord } from "workspace/prompter.slint";
 import {
     Backdrop,
     BackdropData,
@@ -130,6 +131,12 @@ import { CardState } from "primitives/fetch-mark.slint";
 import { LibraryAsk, ShelfAwayData } from "inspector/library.slint";
 
 export {
+    Prompter,
+    PrompterLine,
+    PrompterRow,
+    PrompterSheet,
+    PrompterSpan,
+    PrompterWord,
     CardState,
     LibraryAsk,
     ShelfAwayData,
@@ -670,6 +677,13 @@ export component App inherits Window {
                 || event.text == Key.Meta || event.text == Key.MetaR) {
                 Editor.command-held = true;
             }
+            // The prompter has the plain keys while it is up: Space is the
+            // next sentence, not Play.
+            if (Prompter.open && !root.sheet-open && !root.confirm.open
+                && !event.modifiers.control && !event.modifiers.meta && !event.modifiers.alt) {
+                Prompter.key(event.text, event.repeat);
+                return accept;
+            }
             // Escape closes the sheet on top, as its × does. A sheet busy
             // with a job keeps itself - its × is gone then too - and the
             // key is spent on it, not passed to the editor underneath.
@@ -862,7 +876,7 @@ export component App inherits Window {
     // The voiceover panel floats over the editor and under every sheet:
     // it has no scrim, so the work beside it carries on, and a sheet put up
     // while it is open - Export, Settings - covers it like the rest.
-    if !root.on-start: VoiceoverPanel {
+    if !root.on-start && !Prompter.open: VoiceoverPanel {
         x: 0;
         y: 0;
         width: root.width;

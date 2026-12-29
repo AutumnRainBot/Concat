@@ -21,6 +21,7 @@ pub mod media_bin;
 pub mod monitor;
 pub mod pace;
 pub mod project;
+pub mod prompter;
 pub mod relink;
 pub mod server_edit;
 pub mod settings;
@@ -56,6 +57,8 @@ pub enum Msg {
     Timeline(timeline::TimelineMsg),
     /// To the voiceover take.
     Voiceover(voiceover::VoiceoverMsg),
+    /// To the prompter.
+    Prompter(prompter::PrompterMsg),
     /// To the library's Audio page.
     Sounds(sounds::SoundsMsg),
     /// To the library's Transcript page.
@@ -96,6 +99,8 @@ pub fn activity(msg: &Msg) -> Option<Activity> {
         | Msg::Export(ExportMsg::Progress { .. })
         | Msg::Captions(CaptionsMsg::Progress(_))
         | Msg::Speech(SpeechMsg::Progress(_))
+        // It says when it opens and closes itself.
+        | Msg::Prompter(_)
         // It says what it found and what it cut itself.
         | Msg::Transcript(_)
         | Msg::Settings(SettingsMsg::ModelProgress { .. } | SettingsMsg::InstallProgress { .. }) => {

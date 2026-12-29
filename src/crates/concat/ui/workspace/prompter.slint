@@ -1,0 +1,800 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+// The prompter: one whole sentence, the tone to take over it, and nothing
+// that moves until it has been said.
+//
+// It lies over the panes above the timeline and leaves the timeline in
+// sight. Everything it shows is Rust's (panes/prompter.rs): the card, laid
+// out in lines there because where a line breaks is where a reader breathes,
+// and thirty times a second what the microphone hears.
+
+import { ListView } from "std-widgets.slint";
+import { Theme } from "../theme/theme.slint";
+import { Editor } from "../editor.slint";
+import "../fonts/AtkinsonHyperlegibleNext-SemiBold.ttf";
+import "../fonts/AtkinsonHyperlegibleNext-ExtraBold.ttf";
+
+export struct PrompterWord {
+    text: string,
+    strong: bool,
+    /// The reader stops for a moment after it.
+    pause: bool,
+}
+
+export struct PrompterLine {
+    words: [PrompterWord],
+    last: bool,
+}
+
+export struct PrompterRow {
+    index: int,
+    /// The title of the part it opens, or nothing.
+    part: string,
+    text: string,
+    said: bool,
+}
+
+/// A run of sentences already said, along the bar.
+export struct PrompterSpan {
+    from: float,
+    to: float,
+}
+
+/// Which sheet is over the card.
+export enum PrompterSheet { none, welcome, done, rewrite, rows, lost }
+
+export global Prompter {
+    in-out property <bool> open;
+    /// How far down it goes, in the workspace: to the timeline.
+    in-out property <length> bottom;
+
+    // ── the card ──
+    /// A part's title rather than a sentence.
+    in-out property <bool> title;
+    in-out property <[PrompterLine]> lines;
+    /// The letters, in pixels; the space between words and the height of a
+    /// line, in ems.
+    in-out property <float> size: 60;
+    in-out property <float> gap: 0.25;
+    in-out property <float> leading: 1.36;
+    in-out property <string> tone;
+    in-out property <color> tint: #f0f2f6;
+    in-out property <string> idea;
+    /// The voice stays up at the end.
+    in-out property <bool> up;
+    /// The tone has just changed: it is read before the sentence.
+    in-out property <bool> held-back;
+    in-out property <string> part;
+    in-out property <string> count;
+    in-out property <string> next;
+    in-out property <string> next-tone;
+    in-out property <color> next-tint: #f0f2f6;
+    in-out property <[PrompterSpan]> spans;
+    in-out property <float> here;
+    in-out property <string> tally;
+    in-out property <bool> can-again;
+    in-out property <bool> can-hear;
+    in-out property <bool> playing;
+    in-out property <bool> paused;
+    in-out property <bool> can-finish;
+    /// The project came with the place of each sentence, so there is a
+    /// picture to show.
+    in-out property <bool> pictured;
+
+    // ── the sheets ──
+    in-out property <PrompterSheet> sheet;
+    /// The sentence as typed.
+    in-out property <string> raw;
+    in-out property <int> said;
+    in-out property <int> total;
+    in-out property <[PrompterRow]> rows;
+    /// The row being played.
+    in-out property <int> heard: -1;
+    in-out property <bool> finishing;
+
+    // ── thirty times a second ──
+    in-out property <string> words;
+    /// 0 waiting, 1 hearing the reader, 2 closing, 3 nothing recorded.
+    in-out property <int> mood;
+    in-out property <float> closing;
+    in-out property <string> test;
+    in-out property <bool> test-good;
+
+    /// The room the sentence has.
+    callback stage(width: length, height: length);
+    /// A key, and whether it is one held down.
+    callback key(text: string, repeat: bool);
+    callback action(verb: string);
+    callback rewrite(text: string);
+    callback say(index: int);
+    callback hear(index: int);
+}
+
+global Ink {
+    out property <color> ground: #0c0e13;
+    out property <color> bar: #12161e;
+    out property <color> sheet: #171b25;
+    out property <color> line: #2a3040;
+    out property <color> fg: #ffffff;
+    out property <color> muted: #98a3b8;
+    out property <color> dim: #5f6a80;
+    out property <color> strong: #ffd454;
+    out property <color> voice: #7bd88f;
+    out property <color> alarm: #ff6048;
+    out property <string> face: "Atkinson Hyperlegible Next";
+}
+
+// A button and its key.
+component Verb inherits Rectangle {
+    in property <string> label;
+    in property <string> cap;
+    in property <bool> enabled: true;
+    /// The one to press: filled.
+    in property <bool> main;
+    in property <bool> danger;
+
+    callback clicked();
+
+    height: 40px;
+    min-width: row.preferred-width;
+    horizontal-stretch: 0;
+    background: root.main ? (touch.has-hover && root.enabled ? #ffe08a : Ink.strong)
+        : touch.has-hover && root.enabled ? #232a38 : Colors.transparent;
+    border-width: root.main ? 0px : 1px;
+    border-color: touch.has-hover && root.enabled ? #46506a : Ink.line;
+    opacity: root.enabled ? 1 : 0.35;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+
+    row := HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        spacing: 9px;
+        alignment: center;
+
+        Text {
+            text: root.label;
+            color: root.main ? #16130a : root.danger ? Ink.alarm : Ink.fg;
+            font-size: 14px;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+        if root.cap != "": VerticalLayout {
+            alignment: center;
+            Rectangle {
+                height: 21px;
+                border-width: 1px;
+                border-color: root.main ? #16130a : #6c778d;
+                HorizontalLayout {
+                    padding-left: 6px;
+                    padding-right: 6px;
+                    Text {
+                        text: root.cap;
+                        color: root.main ? #16130a : #c6cdd9;
+                        font-size: 11px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// Down: the sentence is over. Up: the next one answers it.
+component Arrow inherits Rectangle {
+    in property <bool> up;
+    in property <color> tint;
+    in property <length> size;
+
+    width: root.size;
+    height: root.size;
+
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        stroke: root.tint;
+        stroke-width: root.size * 0.115;
+        fill: transparent;
+        commands: root.up ? "M 4 20 L 19 5 M 7 5 L 19 5 L 19 17" : "M 4 4 L 19 19 M 19 7 L 19 19 L 7 19";
+    }
+}
+
+component PausePill inherits Rectangle {
+    in property <length> size;
+
+    background: #93a0b8;
+    height: root.size * 1.7;
+    width: word.preferred-width + root.size * 1.1;
+    word := Text {
+        text: "pause";
+        color: Ink.ground;
+        font-size: root.size;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+// The words of a sheet.
+component Line inherits Text {
+    color: #d5dbe6;
+    font-size: 17px;
+    wrap: word-wrap;
+}
+
+component Sheet inherits Rectangle {
+    in property <string> heading;
+    in property <length> wide: 760px;
+
+    background: #0c0e13d9;
+
+    TouchArea { }
+
+    card := Rectangle {
+        width: Math.min(root.wide, root.width - 48px);
+        height: Math.min(body.preferred-height, root.height - 24px);
+        background: Ink.sheet;
+        border-width: 1px;
+        border-color: #3a4358;
+        clip: true;
+
+        body := VerticalLayout {
+            padding: 24px;
+            spacing: 14px;
+            Text {
+                text: root.heading;
+                color: Ink.fg;
+                font-size: 26px;
+                font-weight: 700;
+            }
+            @children
+        }
+    }
+}
+
+export component PrompterStage inherits Rectangle {
+    background: Ink.ground;
+    clip: true;
+
+    property <length> left: Math.max(28px, root.width * 0.07);
+    property <length> size: Prompter.size * 1px;
+    property <length> picture-w: Prompter.pictured && root.width > 1000px
+        ? Math.min(root.width * 0.2, 340px) : 0px;
+
+    // Presses stay here: the panes under it are not what is meant.
+    TouchArea { }
+
+    // ── how far along ──
+    Rectangle {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: 5px;
+        background: #1c212c;
+
+        for span in Prompter.spans: Rectangle {
+            x: root.width * span.from;
+            width: Math.max(1px, root.width * (span.to - span.from));
+            height: 100%;
+            background: #7d889e;
+        }
+        Rectangle {
+            x: Math.min(root.width - 3px, root.width * Prompter.here);
+            width: 3px;
+            height: 100%;
+            background: Ink.fg;
+        }
+    }
+
+    HorizontalLayout {
+        x: root.left;
+        y: 18px;
+        height: 22px;
+        width: root.width - root.left - root.picture-w - 40px;
+        spacing: 16px;
+        alignment: start;
+        Text {
+            text: Prompter.part;
+            color: Ink.fg;
+            font-size: 15px;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+        Text {
+            text: Prompter.count;
+            color: Ink.muted;
+            font-size: 15px;
+            vertical-alignment: center;
+        }
+    }
+
+    // ── the picture of this moment ──
+    if root.picture-w > 0: Rectangle {
+        x: root.width - self.width - 28px;
+        y: 20px;
+        width: root.picture-w;
+        height: self.width * 9 / 16;
+        background: #000000;
+        Image {
+            width: 100%;
+            height: 100%;
+            source: Editor.preview-frame;
+            image-fit: contain;
+        }
+    }
+
+    // ── the sentence ──
+    body := VerticalLayout {
+        x: root.left;
+        y: 46px;
+        width: root.width - root.left - 28px;
+        height: root.height - self.y - foot.height;
+        padding-top: Math.max(8px, (self.height - card.preferred-height) * 0.32);
+        alignment: start;
+
+        card := VerticalLayout {
+            alignment: start;
+
+            tone-row := HorizontalLayout {
+                height: Math.max(40px, root.size * 0.86);
+                spacing: 14px;
+                alignment: start;
+                if Prompter.tone != "": Text {
+                    text: Prompter.tone;
+                    color: Prompter.tint;
+                    font-size: Math.max(22px, root.size * 0.46);
+                    font-weight: 700;
+                    vertical-alignment: center;
+                }
+                if Prompter.idea != "": Text {
+                    text: Prompter.idea;
+                    color: Ink.muted;
+                    font-size: Math.max(17px, root.size * 0.34);
+                    vertical-alignment: center;
+                }
+            }
+
+            VerticalLayout {
+                alignment: start;
+                opacity: Prompter.held-back ? 0.25 : 1;
+                animate opacity { duration: 140ms; }
+
+                for line in Prompter.lines: HorizontalLayout {
+                    height: root.size * Prompter.leading;
+                    spacing: root.size * Prompter.gap;
+                    alignment: start;
+
+                    for word in line.words: HorizontalLayout {
+                        spacing: root.size * 0.25;
+                        Text {
+                            text: word.text;
+                            color: word.strong ? Ink.strong : Ink.fg;
+                            font-family: Ink.face;
+                            font-size: root.size;
+                            font-weight: word.strong ? 800 : 600;
+                            vertical-alignment: center;
+                        }
+                        if word.pause: VerticalLayout {
+                            alignment: center;
+                            PausePill { size: root.size * 0.38; }
+                        }
+                    }
+                    if line.last && !Prompter.title: VerticalLayout {
+                        alignment: center;
+                        Arrow {
+                            up: Prompter.up;
+                            tint: Prompter.tint;
+                            size: root.size * 0.6;
+                        }
+                    }
+                }
+            }
+
+            // ── what is heard ──
+            HorizontalLayout {
+                height: 44px;
+                spacing: 12px;
+                alignment: start;
+
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 12px;
+                        height: 12px;
+                        border-radius: 6px;
+                        background: Prompter.mood == 1 ? Ink.alarm
+                            : Prompter.mood == 2 ? Ink.voice : #3b455a;
+                    }
+                }
+                Text {
+                    text: Prompter.words;
+                    color: Prompter.mood == 1 ? Ink.fg : Ink.muted;
+                    font-size: 16px;
+                    vertical-alignment: center;
+                }
+                VerticalLayout {
+                    alignment: center;
+                    visible: Prompter.mood == 2;
+                    Rectangle {
+                        width: 150px;
+                        height: 4px;
+                        background: #232a38;
+                        Rectangle {
+                            x: 0;
+                            width: parent.width * Prompter.closing;
+                            height: 100%;
+                            background: Ink.voice;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // The room there is, for Rust to break the lines in: beside the
+    // picture when the sentence starts level with it.
+    property <length> room-w: root.width - root.left - 28px
+        - (root.picture-w > 0 ? root.picture-w + 24px : 0px);
+    property <length> room-h: body.height - tone-row.height - 44px - 20px;
+    init => { Prompter.stage(root.room-w, root.room-h); }
+    changed room-w => { Prompter.stage(root.room-w, root.room-h); }
+    changed room-h => { Prompter.stage(root.room-w, root.room-h); }
+
+    // ── the foot: what comes next, and the keys ──
+    foot := Rectangle {
+        x: 0;
+        y: root.height - self.height;
+        width: root.width;
+        height: 92px;
+
+        HorizontalLayout {
+            x: root.left;
+            y: 0;
+            width: root.width - root.left - 28px;
+            height: 32px;
+            spacing: 12px;
+            visible: Prompter.next != "";
+            Text {
+                text: "Ensuite";
+                color: Ink.dim;
+                font-size: 14px;
+                font-weight: 600;
+                vertical-alignment: center;
+                horizontal-stretch: 0;
+            }
+            if Prompter.next-tone != "": Text {
+                text: Prompter.next-tone;
+                color: Prompter.next-tint;
+                font-size: 14px;
+                font-weight: 600;
+                vertical-alignment: center;
+                horizontal-stretch: 0;
+            }
+            Text {
+                text: Prompter.next;
+                color: Ink.dim;
+                font-family: Ink.face;
+                font-size: 17px;
+                overflow: elide;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+        }
+
+        Rectangle {
+            x: 0;
+            y: 36px;
+            width: root.width;
+            height: 56px;
+            background: Ink.bar;
+
+            HorizontalLayout {
+                padding: 8px;
+                padding-left: 12px;
+                padding-right: 12px;
+                spacing: 8px;
+
+                Verb {
+                    label: "Refaire";
+                    cap: "R";
+                    enabled: Prompter.can-again;
+                    clicked => { Prompter.action("again"); }
+                }
+                Verb {
+                    label: Prompter.playing ? "Arrêter" : "Réécouter";
+                    cap: "E";
+                    enabled: Prompter.can-hear;
+                    clicked => { Prompter.action("hear"); }
+                }
+                Verb {
+                    label: Prompter.paused ? "Reprendre" : Prompter.title ? "Continuer" : "Phrase suivante";
+                    cap: "Espace";
+                    clicked => { Prompter.action("on"); }
+                }
+                Verb {
+                    label: "Changer la phrase";
+                    cap: "C";
+                    enabled: !Prompter.title;
+                    clicked => { Prompter.action("rewrite"); }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 74px;
+                        height: 6px;
+                        background: #232a38;
+                        Rectangle {
+                            x: 0;
+                            width: parent.width * Math.min(1, Editor.record-level);
+                            height: 100%;
+                            background: Editor.record-clipped ? Ink.alarm : Ink.voice;
+                        }
+                    }
+                }
+                Text {
+                    text: Prompter.tally;
+                    color: Ink.muted;
+                    font-size: 14px;
+                    vertical-alignment: center;
+                }
+                Rectangle { horizontal-stretch: 1; }
+                Verb {
+                    label: "Mes phrases";
+                    clicked => { Prompter.action("rows"); }
+                }
+                Verb {
+                    label: Prompter.finishing ? "Un instant..." : "Terminer";
+                    main: true;
+                    enabled: Prompter.can-finish && !Prompter.finishing;
+                    clicked => { Prompter.action("finish"); }
+                }
+                Verb {
+                    label: "Fermer";
+                    cap: "Échap";
+                    clicked => { Prompter.action("close"); }
+                }
+            }
+        }
+    }
+
+    // ── the sheets ──
+    if Prompter.sheet == PrompterSheet.welcome: Sheet {
+        width: 100%;
+        height: 100%;
+        heading: Prompter.said > 0 ? "On reprend" : "Comment ça marche";
+
+        if Prompter.said > 0: Line {
+            text: "Tu as déjà \{Prompter.said} phrases sur \{Prompter.total}. On continue où tu t'es arrêté.";
+        }
+        Line { text: "1.  Une seule phrase à l'écran. Lis-la en entier, à ta vitesse : rien ne bouge."; }
+        Line { text: "2.  Elle est finie ? Tais-toi. La suivante arrive toute seule."; }
+        Line { text: "3.  Tu butes ? Reprends-la du début, je garde la bonne. Déjà passée ? R."; }
+        HorizontalLayout {
+            spacing: 26px;
+            alignment: start;
+            HorizontalLayout {
+                spacing: 8px;
+                Text { text: "mot"; color: Ink.strong; font-family: Ink.face; font-weight: 800; font-size: 19px; vertical-alignment: center; }
+                Line { text: "tu appuies"; vertical-alignment: center; wrap: no-wrap; }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                VerticalLayout { alignment: center; PausePill { size: 12px; } }
+                Line { text: "tu t'arrêtes"; vertical-alignment: center; wrap: no-wrap; }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                VerticalLayout { alignment: center; Arrow { tint: Ink.fg; size: 17px; } }
+                Line { text: "ta voix descend"; vertical-alignment: center; wrap: no-wrap; }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                VerticalLayout { alignment: center; Arrow { up: true; tint: Ink.fg; size: 17px; } }
+                Line { text: "elle reste en l'air"; vertical-alignment: center; wrap: no-wrap; }
+            }
+        }
+        HorizontalLayout {
+            spacing: 14px;
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 170px;
+                    height: 10px;
+                    background: #232a38;
+                    Rectangle {
+                        x: 0;
+                        width: parent.width * Math.min(1, Editor.record-level);
+                        height: 100%;
+                        background: Ink.voice;
+                    }
+                }
+            }
+            Text {
+                text: Prompter.test == "" ? "Dis « un, deux, trois » pour tester ton micro." : Prompter.test;
+                color: Prompter.test == "" ? Ink.muted : Prompter.test-good ? Ink.voice : Ink.strong;
+                font-size: 16px;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+        }
+        HorizontalLayout {
+            spacing: 10px;
+            alignment: start;
+            Verb { main: true; label: "C'est parti"; cap: "Espace"; clicked => { Prompter.action("begin"); } }
+            if Prompter.said > 0: Verb { label: "Mes phrases"; clicked => { Prompter.action("rows"); } }
+        }
+    }
+
+    if Prompter.sheet == PrompterSheet.done: Sheet {
+        width: 100%;
+        height: 100%;
+        heading: Prompter.said < Prompter.total
+            ? "Il manque \{Prompter.total - Prompter.said} phrase" + (Prompter.total - Prompter.said > 1 ? "s" : "")
+            : "C'est dans la boîte";
+        Line {
+            text: Prompter.pictured
+                ? "Concat pose ta voix sur la timeline et cale les images dessus, à ta vitesse."
+                : "Concat pose ta voix sur la timeline, un morceau par partie.";
+        }
+        if Prompter.said < Prompter.total: Line {
+            text: "Les phrases qui manquent restent muettes. Tu peux les dire plus tard, puis cliquer encore sur Terminer.";
+        }
+        HorizontalLayout {
+            spacing: 10px;
+            alignment: start;
+            if Prompter.said < Prompter.total: Verb {
+                main: true;
+                label: "Dire celles qui manquent";
+                cap: "Espace";
+                clicked => { Prompter.action("missing"); }
+            }
+            Verb {
+                main: Prompter.said >= Prompter.total;
+                label: Prompter.finishing ? "Un instant..." : "Poser ma voix";
+                cap: Prompter.said >= Prompter.total ? "Espace" : "";
+                enabled: !Prompter.finishing;
+                clicked => { Prompter.action("lay"); }
+            }
+            Verb { label: "Mes phrases"; clicked => { Prompter.action("rows"); } }
+        }
+    }
+
+    if Prompter.sheet == PrompterSheet.rewrite: Sheet {
+        width: 100%;
+        height: 100%;
+        heading: "Changer la phrase";
+        wide: 860px;
+        Line { text: "Écris-la comme tu la dirais. Le reste ne bouge pas."; }
+        Rectangle {
+            height: Math.max(84px, draft.preferred-height + 24px);
+            background: Ink.ground;
+            border-width: 1px;
+            border-color: Ink.strong;
+            draft := TextInput {
+                x: 14px;
+                y: 12px;
+                width: parent.width - 28px;
+                height: Math.max(self.preferred-height, 60px);
+                text: Prompter.raw;
+                color: Ink.fg;
+                font-family: Ink.face;
+                font-size: 22px;
+                font-weight: 600;
+                wrap: word-wrap;
+                single-line: false;
+                selection-background-color: Ink.strong;
+                selection-foreground-color: Ink.ground;
+                init => { self.focus(); }
+                key-pressed(event) => {
+                    if (event.text == Key.Return) {
+                        Prompter.rewrite(self.text);
+                        return accept;
+                    }
+                    if (event.text == Key.Escape) {
+                        Prompter.action("back");
+                        return accept;
+                    }
+                    reject
+                }
+            }
+        }
+        HorizontalLayout {
+            spacing: 10px;
+            alignment: start;
+            Verb { main: true; label: "Garder"; cap: "Entrée"; clicked => { Prompter.rewrite(draft.text); } }
+            Verb { label: "Annuler"; cap: "Échap"; clicked => { Prompter.action("back"); } }
+        }
+    }
+
+    if Prompter.sheet == PrompterSheet.rows: Sheet {
+        width: 100%;
+        height: 100%;
+        heading: "Mes phrases";
+        wide: 1040px;
+        ListView {
+            height: Math.max(180px, root.height - 220px);
+            for row in Prompter.rows: Rectangle {
+                height: words-of-row.preferred-height + 22px + (row.part != "" ? 34px : 0px);
+                if row.part != "": Text {
+                    x: 0;
+                    y: 8px;
+                    text: row.part;
+                    color: #8cc8ff;
+                    font-size: 14px;
+                    font-weight: 700;
+                }
+                Rectangle {
+                    x: 0;
+                    y: row.part != "" ? 34px : 0px;
+                    width: parent.width - 14px;
+                    height: words-of-row.preferred-height + 22px;
+                    background: Prompter.heard == row.index ? #263046 : Colors.transparent;
+                    Rectangle { x: 0; y: 0; width: 100%; height: 1px; background: Ink.line; }
+                    Text {
+                        x: 4px;
+                        y: 11px;
+                        width: 36px;
+                        text: row.index + 1;
+                        color: Ink.dim;
+                        font-size: 14px;
+                    }
+                    words-of-row := Text {
+                        x: 44px;
+                        y: 10px;
+                        width: parent.width - 44px - 200px;
+                        text: row.text;
+                        color: row.said ? Ink.fg : Ink.dim;
+                        font-family: Ink.face;
+                        font-size: 16px;
+                        wrap: word-wrap;
+                    }
+                    HorizontalLayout {
+                        x: parent.width - 190px;
+                        y: (parent.height - 30px) / 2;
+                        width: 186px;
+                        height: 30px;
+                        spacing: 8px;
+                        alignment: end;
+                        if row.said: Verb {
+                            height: 30px;
+                            label: Prompter.heard == row.index ? "Arrêter" : "Écouter";
+                            clicked => { Prompter.hear(row.index); }
+                        }
+                        Verb {
+                            height: 30px;
+                            label: row.said ? "Refaire" : "Dire";
+                            clicked => { Prompter.say(row.index); }
+                        }
+                    }
+                }
+            }
+        }
+        HorizontalLayout {
+            spacing: 10px;
+            alignment: start;
+            Verb { main: true; label: "Retour"; cap: "Échap"; clicked => { Prompter.action("back"); } }
+        }
+    }
+
+    if Prompter.sheet == PrompterSheet.lost: Sheet {
+        width: 100%;
+        height: 100%;
+        heading: "Ton micro s'est arrêté";
+        Line { text: "Rebranche-le ou ferme le programme qui le garde, puis clique sur Continuer. Rien n'est perdu."; }
+        HorizontalLayout {
+            spacing: 10px;
+            alignment: start;
+            Verb { main: true; label: "Continuer"; cap: "Espace"; clicked => { Prompter.action("retry"); } }
+            Verb { label: "Fermer"; cap: "Échap"; clicked => { Prompter.action("close"); } }
+        }
+    }
+}

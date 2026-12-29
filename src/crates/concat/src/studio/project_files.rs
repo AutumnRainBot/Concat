@@ -492,6 +492,7 @@ impl Studio {
         // without saving - stops, keeping its file for the next open to
         // put back; the next project's speakers are not left silent.
         self.voiceover = Default::default();
+        self.prompter = Default::default();
         self.host.playback.set_muted(false);
         self.echo = None;
         self.dirty = false;
@@ -587,6 +588,17 @@ impl Studio {
                 let mut pane = std::mem::take(&mut self.voiceover);
                 pane.update(msg, self);
                 self.voiceover = pane;
+                // A microphone opened again is the prompter's too.
+                if self.voiceover.just_opened() && self.prompter.is_open() {
+                    let mut prompter = std::mem::take(&mut self.prompter);
+                    prompter.microphone_back(self);
+                    self.prompter = prompter;
+                }
+            }
+            crate::panes::Msg::Prompter(msg) => {
+                let mut pane = std::mem::take(&mut self.prompter);
+                pane.update(msg, self);
+                self.prompter = pane;
             }
             crate::panes::Msg::Sounds(msg) => {
                 let mut pane = std::mem::take(&mut self.sounds);

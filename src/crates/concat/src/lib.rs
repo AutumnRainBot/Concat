@@ -96,6 +96,7 @@ use panes::export::ExportMsg;
 use panes::media_bin::MediaMsg;
 use panes::monitor::MonitorMsg;
 use panes::project::ProjectMsg;
+use panes::prompter::PrompterMsg;
 use panes::relink::RelinkMsg;
 use panes::settings::SettingsMsg;
 use panes::sounds::SoundsMsg;
@@ -2875,6 +2876,11 @@ fn start(project: Option<std::path::PathBuf>, smoke: Smoke) -> Result<(), slint:
         state.handle(Msg::Captions(msg));
     }));
     editor.on_record_voiceover(on_window!(|state| {
+        // With a script being read, the button puts the script away.
+        if state.prompter.is_open() {
+            state.handle(Msg::Prompter(PrompterMsg::Close));
+            return;
+        }
         state.handle(Msg::Voiceover(VoiceoverMsg::Toggle));
     }));
     app.on_voiceover_closed(on_window!(|state| {
@@ -2888,6 +2894,10 @@ fn start(project: Option<std::path::PathBuf>, smoke: Smoke) -> Result<(), slint:
             "stop" => VoiceoverMsg::Stop,
             "retake" => VoiceoverMsg::Retake,
             "retry" => VoiceoverMsg::Retry,
+            "prompter" => {
+                state.handle(Msg::Prompter(PrompterMsg::Open));
+                return;
+            }
             other => {
                 log::warn!("voice: the voiceover panel asked for {other:?}, which it has no action called; nothing happened");
                 return;
@@ -2912,6 +2922,27 @@ fn start(project: Option<std::path::PathBuf>, smoke: Smoke) -> Result<(), slint:
     }));
     app.on_voiceover_prompt_speed_changed(on_window!(|state, index: i32| {
         state.handle(Msg::Voiceover(VoiceoverMsg::PromptSpeed(index)));
+    }));
+    let prompter = app.global::<crate::ui::Prompter>();
+    prompter.on_key(on_window!(|state, text: SharedString, repeat: bool| {
+        if !repeat {
+            state.handle(Msg::Prompter(PrompterMsg::Key(text.to_string())));
+        }
+    }));
+    prompter.on_action(on_window!(|state, verb: SharedString| {
+        state.handle(Msg::Prompter(PrompterMsg::Action(verb.to_string())));
+    }));
+    prompter.on_rewrite(on_window!(|state, text: SharedString| {
+        state.handle(Msg::Prompter(PrompterMsg::Rewrite(text.to_string())));
+    }));
+    prompter.on_say(on_window!(|state, index: i32| {
+        state.handle(Msg::Prompter(PrompterMsg::Say(index.max(0) as usize)));
+    }));
+    prompter.on_hear(on_window!(|state, index: i32| {
+        state.handle(Msg::Prompter(PrompterMsg::Hear(index.max(0) as usize)));
+    }));
+    prompter.on_stage(on_window!(|state, width: f32, height: f32| {
+        state.handle(Msg::Prompter(PrompterMsg::Stage(width, height)));
     }));
     editor.on_speak(on_window!(|state| {
         let msg = if state.speech.open {

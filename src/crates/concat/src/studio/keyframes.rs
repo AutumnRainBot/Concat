@@ -2117,6 +2117,8 @@ impl Studio {
         editor.set_captions_open(self.captions.open || self.captions.shown);
         editor.set_speech_open(self.speech.open);
         editor.set_voiceover_open(self.voiceover.is_open());
+        app.global::<crate::ui::Prompter>()
+            .set_open(self.prompter.is_open());
 
         let bar = self.menu_bar();
         app.set_app_menu_height(Self::menu_height(&bar));

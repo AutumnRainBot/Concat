@@ -1390,6 +1390,8 @@ pub struct Studio {
     pub meters: crate::meters::MeterFeed,
     /// The voiceover take, while one runs.
     pub voiceover: crate::panes::voiceover::VoiceoverPane,
+    /// The prompter, over the panes while a script is read.
+    pub prompter: crate::panes::prompter::PrompterPane,
     /// Who is signed in to the Hub, and the sheet that signs someone in.
     pub account: crate::panes::account::AccountPane,
     /// Every speaker the voice engine offers, in its own order.
@@ -3291,6 +3293,7 @@ impl Studio {
             source: None,
             meters: crate::meters::MeterFeed::default(),
             voiceover: crate::panes::voiceover::VoiceoverPane::default(),
+            prompter: crate::panes::prompter::PrompterPane::default(),
             account: crate::panes::account::AccountPane::default(),
             text_presets,
             text_shelf: text_shelf::TextShelf::default(),

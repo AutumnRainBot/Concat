@@ -5,6 +5,7 @@ import { Theme } from "../theme/theme.slint";
 import { Editor } from "../editor.slint";
 import { ColSplitter, RowSplitter } from "splitter.slint";
 import { Seat } from "seat.slint";
+import { Prompter, PrompterStage } from "prompter.slint";
 
 // The editor shell: whatever arrangement of views the layout tree currently
 // describes, drawn out of the two lists Rust publishes.
@@ -74,5 +75,13 @@ export component Workspace inherits Rectangle {
             pressed => { Editor.divider-pressed(divider.index); }
             moved(delta) => { Editor.divider-dragged(divider.index, delta); }
         }
+    }
+
+    // Last, so it is over the panes: a script being read.
+    if Prompter.open: PrompterStage {
+        x: 8px;
+        y: 0;
+        width: root.width - 16px;
+        height: Prompter.bottom > 0 ? Prompter.bottom : root.height - 8px;
     }
 }

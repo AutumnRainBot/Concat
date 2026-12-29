@@ -137,6 +137,9 @@ struct Shared {
     heard: AtomicBool,
     /// What went wrong with the device after it opened: unplugged, taken.
     failed: Mutex<Option<String>>,
+    /// Who else hears the microphone as it comes: the prompter, which
+    /// waits for the reader rather than writing a take.
+    tap: Mutex<Option<mpsc::Sender<Vec<f32>>>>,
 }
 
 impl Shared {
@@ -149,6 +152,7 @@ impl Shared {
             written: AtomicU64::new(0),
             heard: AtomicBool::new(false),
             failed: Mutex::new(None),
+            tap: Mutex::new(None),
         }
     }
 
@@ -164,6 +168,11 @@ impl Shared {
         }
         if !self.heard.load(Ordering::Relaxed) && mono.iter().any(|sample| *sample != 0.0) {
             self.heard.store(true, Ordering::Relaxed);
+        }
+        if let Ok(tap) = self.tap.try_lock()
+            && let Some(tap) = tap.as_ref()
+        {
+            let _ = tap.send(mono.to_vec());
         }
         if !self.writing.load(Ordering::Relaxed) {
             return None;
@@ -295,6 +304,17 @@ impl Microphone {
         self.shared
             .gain
             .store(gain.clamp(0.0, 16.0).to_bits(), Ordering::Relaxed);
+    }
+
+    /// Samples a second.
+    pub fn rate(&self) -> u32 {
+        self.rate
+    }
+
+    /// Sends everything heard to `tap` as well, mono and at the input gain,
+    /// whether or not a take is being written; None stops it.
+    pub fn tap(&self, tap: Option<mpsc::Sender<Vec<f32>>>) {
+        *lock(&self.shared.tap) = tap;
     }
 
     /// What went wrong with the device after it opened, if anything has.
@@ -518,6 +538,18 @@ where
                 }
             },
             move |error| {
+                // A buffer that came late - another program at the same
+                // microphone, a call - is a click at worst. The microphone
+                // is still there, and the take goes on.
+                if matches!(
+                    error.kind(),
+                    cpal::ErrorKind::Xrun
+                        | cpal::ErrorKind::RealtimeDenied
+                        | cpal::ErrorKind::DeviceChanged
+                ) {
+                    log::debug!("microphone: {error}; listening on");
+                    return;
+                }
                 log::warn!("microphone: {error}");
                 lock(&failed.failed)
                     .get_or_insert_with(|| format!("the microphone failed: {error}"));

@@ -248,8 +248,18 @@ impl Studio {
         });
     }
 
-    pub fn publish_dock(&self, _app: &App, models: &Models) {
+    pub fn publish_dock(&self, app: &App, models: &Models) {
         let out = self.dock_layout();
+        // The prompter lies over the panes down to the timeline's ruler,
+        // its tabs and its tray under it, and leaves the lanes in sight -
+        // when the timeline is along the bottom with room over it.
+        let bottom = out
+            .seats
+            .iter()
+            .filter(|seat| seat.kind == crate::ui::PaneKind::Timeline && seat.y > 380.0)
+            .map(|seat| seat.y + 72.0)
+            .fold(0.0, f32::max);
+        app.global::<crate::ui::Prompter>().set_bottom(bottom);
         sync(&models.seats, out.seats);
         sync(&models.dividers, out.dividers);
         // A timeline put back while something plays brings its meters

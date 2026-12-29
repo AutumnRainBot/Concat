@@ -33,6 +33,7 @@ use std::time::{Duration, Instant, SystemTime};
 use concat_doc::commands::Command;
 use concat_doc::model::{ItemId, LaneId, MediaId};
 use concat_host::media;
+use concat_host::prompter::Prompter;
 use concat_host::record::{self, Microphone};
 
 use crate::doc_view;
@@ -238,7 +239,10 @@ pub struct VoiceoverPane {
     /// The lane the last take went on: the next goes there too when it
     /// can, so a voiceover reads as one line under the picture.
     lane: Option<String>,
+    /// The script, kept with the project; see `concat_host::prompter`.
     prompt: String,
+    /// The microphone has just opened, and nobody else was told.
+    fresh: bool,
     /// Feeds the meter while the panel is open.
     meter: Option<slint::Timer>,
     /// Beats the count-in.
@@ -258,6 +262,28 @@ impl VoiceoverPane {
 
     pub fn recording(&self) -> bool {
         self.phase != Phase::Ready
+    }
+
+    /// Samples a second of the open microphone; None while there is none.
+    pub fn rate(&self) -> Option<u32> {
+        self.mic.as_ref().map(Microphone::rate)
+    }
+
+    /// Hands the microphone's sound to the prompter as well, or stops.
+    pub fn tap(&self, tap: Option<std::sync::mpsc::Sender<Vec<f32>>>) {
+        if let Some(mic) = self.mic.as_ref() {
+            mic.tap(tap);
+        }
+    }
+
+    /// The microphone went away, or would not open.
+    pub fn lost(&self) -> bool {
+        self.mic.is_none() && !self.waiting
+    }
+
+    /// Whether the microphone has opened since this was last asked.
+    pub fn just_opened(&mut self) -> bool {
+        std::mem::take(&mut self.fresh)
     }
 
     /// Whether a take is under way or on its way to the timeline: what a
@@ -359,7 +385,14 @@ impl VoiceoverPane {
                 }
                 studio.prefs.save(&studio.host.dirs);
             }
-            VoiceoverMsg::Prompt(text) => self.prompt = text,
+            VoiceoverMsg::Prompt(text) => {
+                if let Some(session) = studio.session.as_ref()
+                    && let Err(error) = Prompter::keep_text(Path::new(session.path()), &text)
+                {
+                    log::warn!("prompter: the script was not kept: {error}");
+                }
+                self.prompt = text;
+            }
             VoiceoverMsg::PromptSpeed(index) => {
                 studio.prefs.voiceover.prompt_speed = index.clamp(0, 2) as u8;
                 studio.prefs.save(&studio.host.dirs);
@@ -428,6 +461,10 @@ impl VoiceoverPane {
             return;
         }
         self.open = true;
+        // The script is the project's: what was pasted yesterday is here.
+        if let Some(session) = studio.session.as_ref() {
+            self.prompt = Prompter::text_of(Path::new(session.path()));
+        }
         self.reopen(studio);
     }
 
@@ -478,6 +515,7 @@ impl VoiceoverPane {
                 self.devices = devices;
                 self.device = device;
                 self.mic = Some(mic);
+                self.fresh = true;
                 self.opened = Some(Instant::now());
                 self.meter = Some(meter());
                 self.error = None;
