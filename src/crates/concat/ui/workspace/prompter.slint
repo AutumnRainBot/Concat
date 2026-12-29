@@ -643,7 +643,7 @@ export component PrompterStage inherits Rectangle {
         Line {
             text: Prompter.pictured
                 ? "Concat pose ta voix sur la timeline et cale les images dessus, à ta vitesse."
-                : "Concat pose ta voix sur la timeline, partie par partie. Un bloc du même nom prend sa longueur.";
+                : "Concat pose ta voix partie par partie. Un bloc du même nom prend sa longueur.";
         }
         if Prompter.said < Prompter.total: Line {
             text: "Les phrases qui manquent restent muettes. Tu peux les dire plus tard, puis cliquer encore sur Terminer.";
