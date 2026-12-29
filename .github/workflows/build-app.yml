@@ -143,9 +143,6 @@ jobs:
           # Its row was platform windows, arch aarch64, os windows-11-arm,
           # target aarch64-pc-windows-msvc, ffmpeg winarm64, ort
           # win-arm64, llvm woa64, vc and inno and wix arm64.
-    # To write the draft release at the end.
-    permissions:
-      contents: write
     runs-on: ${{ matrix.os }}
     # The slowest target is Intel macOS, whose build alone ran past an hour
     # in v0.2.7-rc.1. The steps that can hang have timeouts of their own,
@@ -1223,13 +1220,3 @@ jobs:
           # A night's bundles are out of date in days; 0 is the
           # repository's own limit, for every other run.
           retention-days: ${{ github.workflow == 'Nightly installers' && 7 || 0 }}
-
-      # The .msi to a draft release, which only the repository's owner sees:
-      # nothing is published.
-      - name: A draft release
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release create "prompteur-$GITHUB_RUN_NUMBER" stage/*.msi --draft --target "$GITHUB_SHA" \
-            --title "Concat avec prompteur ($GITHUB_RUN_NUMBER)" --notes "Construit pour essai. Brouillon, non publie."
