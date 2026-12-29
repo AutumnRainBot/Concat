@@ -80,8 +80,10 @@ fn a_question_that_asks_what_goes_down() {
     assert_eq!(ups, [true, false, false, false, true]);
 }
 
-#[test]
-fn a_sentence_said_ends_and_a_breath_does_not_start_one() {
+/// Has the ear hear eleven syllables of a voice at 120 Hz, from the third
+/// second on for 2.2 seconds, in a room with `other` sounds in it. When the
+/// sentence ended, and how long it was.
+fn heard(other: impl Fn(f64, f64) -> f64) -> (f64, f64) {
     let script = Script::read("Cette ville n'est sur aucune carte.", &Vec::new());
     let sentence = script.iter().next().expect("a sentence");
     let layout = Layout::of(sentence, 1200.0, 300.0, 60.0);
@@ -96,40 +98,66 @@ fn a_sentence_said_ends_and_a_breath_does_not_start_one() {
     let mut noise = 7u32;
     let mut hiss = move || {
         noise = noise.wrapping_mul(1_103_515_245).wrapping_add(12_345) & 0x7fff_ffff;
-        (f64::from(noise) / 1_073_741_824.0 - 1.0) as f32
+        f64::from(noise) / 1_073_741_824.0 - 1.0
     };
+    let wave = |hertz: f64, at: f64| (2.0 * std::f64::consts::PI * hertz * at).sin();
     let mut ended = None;
-    // Two seconds of room, a breath, then eleven syllables of a voice at
-    // 120 Hz, then silence.
     for block in 0..900 {
         let sound: Vec<f32> = (0..480)
             .map(|i| {
-                let at = (block * 480 + i) as f64 / f64::from(rate);
-                let room = hiss() * 0.0003;
-                if (2.2..2.35).contains(&at) {
-                    room + hiss() * 0.0008
-                } else if (3.0..5.2).contains(&at) {
+                let at = f64::from(block * 480 + i) / f64::from(rate);
+                let room = hiss() * 0.0003 + other(at, hiss());
+                if (3.0..5.2).contains(&at) {
                     let beat = ((at - 3.0) * 5.0).fract();
                     let shape = (std::f64::consts::PI * beat).sin().max(0.0).powf(0.6);
-                    let voice: f64 = (1..18)
-                        .map(|n| (2.0 * std::f64::consts::PI * 120.0 * f64::from(n) * at).sin())
-                        .sum();
-                    room + (voice * shape * 0.01) as f32
+                    let voice: f64 = (1..18).map(|n| wave(120.0 * f64::from(n), at)).sum();
+                    (room + voice * shape * 0.01) as f32
                 } else {
-                    room
+                    room as f32
                 }
             })
             .collect();
         for frame in ear.hear(&sound, Listening::Sentence) {
             if ear.weigh(frame, Listening::Sentence, &expected) && ended.is_none() {
-                ended = Some(frame.at as f64 / f64::from(rate));
                 let said = ear.cut(&expected).expect("the sentence");
-                assert!((said.seconds - 2.2).abs() < 0.5, "{}", said.seconds);
+                ended = Some((frame.at as f64 / f64::from(rate), said.seconds));
                 ear.fresh();
             }
         }
     }
-    let ended = ended.expect("it ended");
+    ended.expect("it ended")
+}
+
+#[test]
+fn a_sentence_said_ends_and_a_breath_does_not_start_one() {
+    let (ended, seconds) = heard(|at, hiss| {
+        if (2.2..2.35).contains(&at) {
+            hiss * 0.0008
+        } else {
+            0.0
+        }
+    });
+    assert!((seconds - 2.2).abs() < 0.5, "{seconds}");
+    assert!((5.6..8.2).contains(&ended), "{ended}");
+}
+
+#[test]
+fn air_blown_on_the_microphone_is_not_a_voice() {
+    // As loud as the voice, before it and after it.
+    let (ended, seconds) = heard(|at, _| {
+        if (1.0..1.8).contains(&at) || (5.35..6.6).contains(&at) {
+            (0..12)
+                .map(|n| {
+                    let hertz = 31.0 + 6.7 * f64::from(n);
+                    (2.0 * std::f64::consts::PI * hertz * at + f64::from(n * n)).sin()
+                })
+                .sum::<f64>()
+                * 0.02
+        } else {
+            0.0
+        }
+    });
+    assert!((seconds - 2.2).abs() < 0.5, "{seconds}");
     assert!((5.6..8.2).contains(&ended), "{ended}");
 }
 

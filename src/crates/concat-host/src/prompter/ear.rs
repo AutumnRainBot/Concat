@@ -6,7 +6,8 @@
 //! is in, against the noise of the room, which is learnt as it goes. What
 //! stands out is gathered into pieces; one is kept once it repeats as a
 //! voice does, has two syllables, or is as loud as this reader usually is,
-//! so a breath is not one. At each silence the pieces are laid against the
+//! so a breath is not one; air blown on a headset's microphone is as loud
+//! as a voice, but all of it is under one. At each silence the pieces are laid against the
 //! sentence's own runs of words: if they fit its end the wait is short, if
 //! they fit a comma or a pause of its middle it is long, and if the reader
 //! stumbled and began again the pieces before that are let go.
@@ -22,6 +23,8 @@ pub struct Frame {
     pub db: f64,
     /// It repeats as a voice does.
     pub voiced: bool,
+    /// How much louder it is under a voice than in one, in decibels.
+    pub rumble: f64,
 }
 
 /// A piece of speech.
@@ -31,6 +34,8 @@ pub struct Piece {
     pub from: u64,
     /// The last frame that belonged to it.
     pub to: u64,
+    /// Where its last word has faded, in the breath that follows it.
+    faded: u64,
     /// Frames heard in it.
     pub frames: u32,
     /// Bumps of loudness: syllables, near enough.
@@ -59,6 +64,8 @@ pub struct Heard {
     pub closing: f64,
     /// The silence so far, in seconds.
     pub silence: f64,
+    /// The last air blown on the microphone.
+    breath: u64,
     seen: u32,
     /// The piece the last whole reading starts at.
     pub start: usize,
@@ -76,6 +83,7 @@ impl Heard {
             smooth: None,
             closing: 0.0,
             silence: 0.0,
+            breath: 0,
             seen: 0,
             start: 0,
             wait: 1e9,
@@ -116,6 +124,12 @@ pub struct Said {
     pub seconds: f64,
 }
 
+/// Air blown on the microphone is this much louder below 200 hertz than
+/// above 400; a voice is not, on the same microphone. In decibels.
+const RUMBLE: f64 = 18.0;
+/// What is this far below the loudest of a sentence is not of it: a chair,
+/// the breath taken before it. In decibels.
+const FAINT: f64 = 24.0;
 /// The silence kept before the first word of a take, in seconds.
 pub const LEAD: f64 = 0.2;
 /// And after the last.
@@ -128,6 +142,13 @@ pub struct Ear {
     low: [f64; 5],
     dark: [f64; 5],
     memory: [f64; 8],
+    /// What is under a voice, and what is in one: twice each, to be steep.
+    under: [Filter; 2],
+    above: [Filter; 2],
+    under_power: f64,
+    above_power: f64,
+    /// The rumble of the last three frames.
+    rumbles: [f64; 3],
     skip: u32,
     skipped: u32,
     ring: [f32; 512],
@@ -162,6 +183,30 @@ fn percentile(values: impl Iterator<Item = f64>, at: f64) -> f64 {
     sorted.get(index).copied().unwrap_or(-199.0)
 }
 
+/// A filter and what it remembers.
+#[derive(Clone, Copy, Debug)]
+struct Filter {
+    by: [f64; 5],
+    held: [f64; 2],
+}
+
+impl Filter {
+    fn new(cutoff: f64, rate: f64, high: bool) -> Filter {
+        Filter {
+            by: biquad(cutoff, rate, high),
+            held: [0.0; 2],
+        }
+    }
+
+    fn run(&mut self, x: f64) -> f64 {
+        let [a, b, c, d, e] = self.by;
+        let y = a * x + self.held[0];
+        self.held[0] = b * x - d * y + self.held[1];
+        self.held[1] = c * x - e * y;
+        y
+    }
+}
+
 fn biquad(cutoff: f64, rate: f64, high: bool) -> [f64; 5] {
     let w = 2.0 * std::f64::consts::PI * cutoff / rate;
     let c = w.cos();
@@ -191,6 +236,11 @@ impl Ear {
             low: biquad(3600.0, rate, false),
             dark: biquad(1000.0, rate, false),
             memory: [0.0; 8],
+            under: [Filter::new(200.0, rate, false); 2],
+            above: [Filter::new(400.0, rate, true); 2],
+            under_power: 0.0,
+            above_power: 0.0,
+            rumbles: [0.0; 3],
             skip: (rate / 4000.0).round() as u32,
             skipped: 0,
             ring: [0.0; 512],
@@ -262,6 +312,10 @@ impl Ear {
             h[7] = h[6];
             h[6] = g;
             self.power += z * z;
+            let [one, two] = &mut self.under;
+            self.under_power += two.run(one.run(x)).powi(2);
+            let [one, two] = &mut self.above;
+            self.above_power += two.run(one.run(x)).powi(2);
             self.skipped += 1;
             if self.skipped >= self.skip {
                 self.skipped = 0;
@@ -270,12 +324,16 @@ impl Ear {
             }
             self.counted += 1;
             if self.counted == size {
+                let loud = |power: f64| 10.0 * (power / size as f64 + 1e-13).log10();
                 frames.push(Frame {
                     at: (first + at as u64 + 1).saturating_sub(size as u64),
-                    db: 10.0 * (self.power / size as f64 + 1e-13).log10(),
+                    db: loud(self.power),
                     voiced: self.repeats(),
+                    rumble: loud(self.under_power) - loud(self.above_power),
                 });
                 self.power = 0.0;
+                self.under_power = 0.0;
+                self.above_power = 0.0;
                 self.counted = 0;
             }
         }
@@ -314,7 +372,14 @@ impl Ear {
 
     /// Weighs one frame. True when the sentence has just ended.
     pub fn weigh(&mut self, frame: Frame, listening: Listening, expected: &Expected) -> bool {
-        let Frame { at, db, voiced } = frame;
+        let Frame {
+            at,
+            db,
+            voiced,
+            rumble,
+        } = frame;
+        self.rumbles = [self.rumbles[1], self.rumbles[2], rumble];
+        let air = self.rumbles.iter().sum::<f64>() / 3.0 > RUMBLE;
         self.trail.push_back(db);
         if self.trail.len() > 600 {
             self.trail.pop_front();
@@ -355,7 +420,11 @@ impl Ear {
         }
         let rate = self.rate;
         let over = (floor + self.margin).max(-92.0).max(self.now.level - 26.0);
-        let loud = db > over && at >= self.deaf_until;
+        let heard = db > over && at >= self.deaf_until;
+        let loud = heard && !air;
+        if heard && air {
+            self.now.breath = at;
+        }
         self.now.level -= 0.02;
         let smooth = self
             .now
@@ -370,6 +439,7 @@ impl Ear {
                     Piece {
                         from: at,
                         to: at,
+                        faded: at,
                         frames: 0,
                         bumps: 0,
                         voiced: 0,
@@ -384,6 +454,7 @@ impl Ear {
                 }
             };
             piece.to = at;
+            piece.faded = at;
             piece.frames += 1;
             piece.loud = piece.loud.max(smooth);
             if voiced {
@@ -431,13 +502,29 @@ impl Ear {
                     *last = piece;
                 }
                 self.now.level = self.now.level.max(db);
+                let faint = self.now.level - FAINT;
+                let count = self.now.pieces.len();
+                let mut index = 0;
+                self.now.pieces.retain(|piece| {
+                    index += 1;
+                    index == count || piece.loud > faint
+                });
                 self.now.closing = 0.0;
                 return false;
             }
         }
-        let Some(last) = self.now.pieces.last().copied() else {
+        let Some(last) = self.now.pieces.last_mut() else {
             return false;
         };
+        // The end of a word can be all breath: it does not hold the next
+        // sentence back, but it is kept in the take.
+        if heard
+            && at as f64 - last.faded as f64 <= 0.03 * rate
+            && at - last.to <= (0.25 * rate) as u64
+        {
+            last.faded = at;
+        }
+        let last = *last;
         let since = (at as f64 - last.to as f64) / rate;
         if listening == Listening::Test {
             self.tested = Some(self.tested.unwrap_or(-199.0).max(last.loud));
@@ -449,7 +536,8 @@ impl Ear {
             }
             return false;
         }
-        self.silent(since, expected)
+        let still = (at as f64 - last.to.max(self.now.breath) as f64) / rate;
+        self.silent(since, still, expected)
     }
 
     /// Seconds a syllable takes this reader.
@@ -551,8 +639,9 @@ impl Ear {
         (middle - end, pause, start)
     }
 
-    /// A silence of `seconds` so far. True when it ends the sentence.
-    fn silent(&mut self, seconds: f64, expected: &Expected) -> bool {
+    /// A silence of `seconds` so far, and of `still` since the last breath
+    /// blown on the microphone. True when it ends the sentence.
+    fn silent(&mut self, seconds: f64, still: f64, expected: &Expected) -> bool {
         let frames: u32 = self.now.pieces.iter().map(|piece| piece.frames).sum();
         if self.now.seen != frames {
             self.now.seen = frames;
@@ -568,28 +657,60 @@ impl Ear {
             } else if better > 0.3 {
                 0.9
             } else if pause {
-                3.0
+                3.3
             } else if better > -0.4 {
-                1.3
+                1.6
             } else if better > -1.2 {
-                1.8
+                2.3
             } else {
-                2.7
+                3.2
             };
+            // Stopped for good at two thirds of a sentence, nobody is: the
+            // reader has lost the line, or their breath.
+            if progress < 0.7 && better < -1.2 && wait < 7.0 {
+                wait = 7.0;
+            }
+            // A pace not known yet can be a slower one than it seems.
+            let known = self.paces[usize::from(expected.slow)].len() >= 3;
+            if !known && groups.len() > 1 && wait < 3.0 {
+                wait = f64::min(wait * 1.4, 3.0);
+            }
             let bumps: u32 = self.now.pieces.iter().map(|piece| piece.bumps).sum();
             if expected.syllables <= 6.0 && f64::from(bumps) < f64::min(2.0, expected.syllables) {
                 wait = f64::max(wait, 1.8);
             }
             self.now.wait = wait;
         }
-        self.now.silence = seconds;
         let wait = self.now.wait;
+        // Out of breath in the middle of a sentence, the reader has the
+        // whole wait again; not for ever, a fan can blow as well.
+        let seconds = if wait > 1.5 && seconds < wait + 2.5 {
+            still
+        } else {
+            seconds
+        };
+        self.now.silence = seconds;
         self.now.closing = if seconds < 0.4 || wait > 9.0 {
             0.0
         } else {
             ((seconds - 0.4) / (wait - 0.4)).clamp(0.0, 1.0)
         };
         seconds >= wait
+    }
+
+    /// How the end of the sentence was told, for the log: how much of it
+    /// was heard, in how many pieces, how much better that fits its end
+    /// than its middle, and the silence it took.
+    pub fn told(&self, expected: &Expected) -> String {
+        let (better, _, start) = self.place(expected);
+        let better = better.clamp(-9.9, 9.9);
+        format!(
+            "{:.0}% of it in {} pieces from {start} · fits {better:.1} · {:.1} s of silence of {:.1}",
+            self.progress(expected) * 100.0,
+            self.now.pieces.len(),
+            self.now.silence,
+            self.now.wait.min(99.0),
+        )
     }
 
     /// Anything of the sentence has been heard.
@@ -629,7 +750,7 @@ impl Ear {
                         from = (next.from as f64 - longest / 2.0).round() as i64;
                     }
                 }
-                None => spans.push((from, piece.to as i64 + (TAIL * rate).round() as i64)),
+                None => spans.push((from, piece.faded as i64 + (TAIL * rate).round() as i64)),
             }
         }
         let total: i64 =

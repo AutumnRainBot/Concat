@@ -308,11 +308,12 @@ impl Prompter {
 
     fn keep(&mut self) {
         let rate = self.ear.rate() as u32;
+        let told = self.ear.told(&self.expected);
         if let Some(key) = self.sentence().map(|sentence| sentence.key.clone())
             && let Some(said) = self.ear.cut(&self.expected)
         {
             log::info!(
-                "prompter: sentence {} of {} kept · {:.1} s",
+                "prompter: sentence {} of {} kept · {:.1} s · {told}",
                 self.sentence().map_or(0, |sentence| sentence.index + 1),
                 self.script.sentences,
                 said.seconds
