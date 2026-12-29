@@ -184,8 +184,22 @@ impl Prompter {
             trouble: None,
         };
         prompter.here = prompter.first_unsaid();
+        if prompter.end() {
+            prompter.here = prompter.script.cards.len().saturating_sub(1);
+        }
         prompter.lay();
         Some(prompter)
+    }
+
+    /// With nothing left to say, this is the end of it. Whether it is.
+    pub fn end(&mut self) -> bool {
+        let over = self.said() == self.script.sentences;
+        if over {
+            self.ear.fresh();
+            self.state = State::Done;
+            self.version += 1;
+        }
+        over
     }
 
     /// Another microphone: its rate is its own.
@@ -320,10 +334,7 @@ impl Prompter {
             next += 1;
         }
         if next >= self.script.cards.len() {
-            if self.said() == self.script.sentences {
-                self.ear.fresh();
-                self.state = State::Done;
-                self.version += 1;
+            if self.end() {
                 return;
             }
             next = self.first_unsaid();
@@ -626,6 +637,7 @@ impl Prompter {
             let title = part.map_or(String::new(), |part| self.script.parts[part].title.clone());
             let safe: String = title
                 .chars()
+                .take(60)
                 .map(|c| {
                     if c.is_alphanumeric() || " ,.-'".contains(c) {
                         c

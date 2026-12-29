@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex, MutexGuard, mpsc};
 use std::time::Duration;
 
 use concat_doc::commands::{Command, ItemPatch};
-use concat_doc::model::{ItemId, MediaId};
+use concat_doc::model::{ItemId, LaneId, MediaId, Model};
 use concat_host::media;
 use concat_host::prompter::script::{Card, leading, space};
 use concat_host::prompter::{Finished, Mood, Prompter, State};
@@ -183,21 +183,26 @@ impl PrompterPane {
             Duration::from_millis(33),
             || Shell::with(|shell, app| beat_once(shell, &app)),
         );
-        log::info!(
-            "prompter: opened, {} sentences",
-            lock(&prompter).script.sentences
-        );
+        let over = {
+            let prompter = lock(&prompter);
+            log::info!("prompter: opened, {} sentences", prompter.script.sentences);
+            prompter.state == State::Done
+        };
         self.run = Some(Run {
             prompter,
             _beat: beat,
             speaker: None,
             seen: 0,
             tone: String::new(),
-            ended: false,
+            ended: over,
             heard: None,
         });
         self.finishing = false;
-        self.sheet = PrompterSheet::Welcome;
+        self.sheet = if over {
+            PrompterSheet::Done
+        } else {
+            PrompterSheet::Welcome
+        };
     }
 
     /// Gives the prompter the microphone's sound, on a thread that ends
@@ -267,13 +272,17 @@ impl PrompterPane {
         let special = |wanted: slint::platform::Key| key == SharedString::from(wanted).as_str();
         let go = key == " " || special(slint::platform::Key::Return);
         let out = special(slint::platform::Key::Escape);
+        let mut over = false;
         if let Some(run) = self.run.as_ref() {
-            lock(&run.prompter).touched();
+            let mut prompter = lock(&run.prompter);
+            prompter.touched();
+            over = prompter.state == State::Done;
         }
         let verb = match self.sheet {
             PrompterSheet::Welcome if go => "begin",
             PrompterSheet::Welcome if out => "close",
             PrompterSheet::Done if go => "answer",
+            PrompterSheet::Done if out && over => "close",
             PrompterSheet::Done | PrompterSheet::Rows if out => "back",
             PrompterSheet::Rows if go => "back",
             PrompterSheet::Lost if go => "retry",
@@ -348,7 +357,9 @@ impl PrompterPane {
             }
             "finish" => {
                 self.hush();
-                self.hold();
+                if !lock(&prompter).end() {
+                    self.hold();
+                }
                 self.sheet = PrompterSheet::Done;
             }
             // Space on the last sheet does what its first button says.
@@ -512,6 +523,8 @@ impl PrompterPane {
         };
         studio.voiceover.tap(None);
         self.sheet = PrompterSheet::None;
+        // What there is to see now is the timeline, not the microphone.
+        studio.handle(Msg::Voiceover(super::voiceover::VoiceoverMsg::Close));
         let mut prompter = lock(&run.prompter);
         let stamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -733,9 +746,35 @@ fn plain(text: &str) -> String {
         .join(" ")
 }
 
+/// The lane a voice goes on: the lowest without a picture on it that is
+/// free from `start` to `end`.
+fn voice_lane(doc: &Model, start: f64, end: f64) -> Option<LaneId> {
+    doc_view::lanes(doc).into_iter().find(|lane| {
+        doc_view::on_lane(doc, *lane).all(|(_, item)| {
+            !doc_view::kind(doc, item).is_visual()
+                && (doc_view::end_s(item) <= start || doc_view::start_s(item) >= end)
+        })
+    })
+}
+
 /// Lays each part of a voice down: under the block of the timeline that has
 /// its name, or one after the other from the playhead.
 fn lay_parts(studio: &mut Studio, parts: Vec<(String, PathBuf)>) {
+    let name = |number: usize| format!("Voix {} ", number + 1);
+    // The voice of the time before is taken off first; its files stay, and
+    // undo brings it back.
+    let before: Vec<MediaId> = doc_view::bin(studio.committed())
+        .filter(|(_, media)| {
+            parts.iter().enumerate().any(|(number, (_, path))| {
+                media.name.starts_with(&name(number))
+                    && Path::new(&media.path).parent() == path.parent()
+            })
+        })
+        .map(|(id, _)| id)
+        .collect();
+    for media in before {
+        studio.apply(Command::RemoveMedia { media });
+    }
     let mut next = f64::from(studio.playhead.max(0.0));
     let mut laid = 0;
     for (number, (title, path)) in parts.iter().enumerate() {
@@ -746,18 +785,6 @@ fn lay_parts(studio: &mut Studio, parts: Vec<(String, PathBuf)>) {
                 continue;
             }
         };
-        // The same part of the time before is taken off; its file stays,
-        // and undo brings it back.
-        let opening = format!("Voix {} ", number + 1);
-        let before: Vec<MediaId> = doc_view::bin(studio.committed())
-            .filter(|(_, media)| {
-                media.name.starts_with(&opening) && Path::new(&media.path).parent() == path.parent()
-            })
-            .map(|(id, _)| id)
-            .collect();
-        for media in before {
-            studio.apply(Command::RemoveMedia { media });
-        }
         let wanted = plain(title);
         let block = doc_view::items(studio.committed())
             .into_iter()
@@ -770,18 +797,28 @@ fn lay_parts(studio: &mut Studio, parts: Vec<(String, PathBuf)>) {
                 Some(first.map_or(start, |first| first.min(start)))
             });
         let created = studio.apply(Command::AddMedia {
-            media: summary.to_new_media(),
+            media: concat_doc::model::Media {
+                name: format!("{}{title}", name(number)).trim_end().to_owned(),
+                ..summary.to_new_media()
+            },
         });
-        let Some(media_id) = created.and_then(|id| id.typed::<MediaId>()).or_else(|| {
+        let Some(media) = created.and_then(|id| id.typed::<MediaId>()).or_else(|| {
             doc_view::media_at_path(studio.committed(), &summary.path).map(|(id, _)| id)
         }) else {
             continue;
         };
         let start = block.unwrap_or(next);
+        let end = start + summary.duration.unwrap_or(0.0);
+        let at = doc_view::tick(start);
         let clip = studio
-            .apply(Command::AddClipAtFirstFree {
-                media: media_id,
-                start: doc_view::tick(start),
+            .apply(match voice_lane(studio.committed(), start, end) {
+                Some(lane) => Command::AddClip {
+                    media,
+                    lane,
+                    start: at,
+                    ripple: false,
+                },
+                None => Command::AddClipAtFirstFree { media, start: at },
             })
             .and_then(|id| id.typed::<ItemId>());
         if let Some(item) = clip
@@ -797,7 +834,7 @@ fn lay_parts(studio: &mut Studio, parts: Vec<(String, PathBuf)>) {
                 },
             });
         }
-        next = start + summary.duration.unwrap_or(0.0) + 1.0;
+        next = end + 1.0;
         laid += 1;
     }
     if laid > 0 {

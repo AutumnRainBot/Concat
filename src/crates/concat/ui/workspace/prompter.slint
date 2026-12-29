@@ -573,7 +573,7 @@ export component PrompterStage inherits Rectangle {
         heading: Prompter.said > 0 ? "On reprend" : "Comment ça marche";
 
         if Prompter.said > 0: Line {
-            text: "Tu as déjà \{Prompter.said} phrases sur \{Prompter.total}. On continue où tu t'es arrêté.";
+            text: "Tu as déjà \{Prompter.said} phrase" + (Prompter.said > 1 ? "s" : "") + " sur \{Prompter.total}. On continue où tu t'es arrêté.";
         }
         Line { text: "1.  Une seule phrase à l'écran. Lis-la en entier, à ta vitesse : rien ne bouge."; }
         Line { text: "2.  Elle est finie ? Tais-toi. La suivante arrive toute seule."; }
@@ -665,6 +665,11 @@ export component PrompterStage inherits Rectangle {
                 clicked => { Prompter.action("lay"); }
             }
             Verb { label: "Mes phrases"; clicked => { Prompter.action("rows"); } }
+            Verb {
+                label: Prompter.said >= Prompter.total ? "Fermer" : "Retour";
+                cap: "Échap";
+                clicked => { Prompter.action(Prompter.said >= Prompter.total ? "close" : "back"); }
+            }
         }
     }
 
