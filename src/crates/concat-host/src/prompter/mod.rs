@@ -10,9 +10,10 @@
 //! on the timeline with the pictures fitted to it.
 //!
 //! This is the whole of it but the window: [`script`] reads the text,
-//! [`ear`] hears the reader, [`takes`] keeps what was said, [`fit`] moves
-//! the pictures. The window shows [`View`] and [`Live`] and passes keys on.
+//! [`ear`] hears the reader, [`takes`] keeps what was said, [`fit`] and
+//! [`blocks`] move the pictures. The window shows [`View`] and [`Live`] and passes keys on.
 
+pub mod blocks;
 pub mod ear;
 pub mod fit;
 pub mod script;

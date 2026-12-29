@@ -9,19 +9,17 @@
 //! what is heard thirty times a second, moves the playhead to the picture
 //! the sentence goes with, and lays the voice on the timeline at the end.
 
-use std::path::{Path, PathBuf};
+mod lay;
+
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, mpsc};
 use std::time::Duration;
 
-use concat_doc::commands::{Command, ItemPatch};
-use concat_doc::model::{ItemId, LaneId, MediaId, Model};
-use concat_host::media;
 use concat_host::prompter::script::{Card, leading, space};
 use concat_host::prompter::{Finished, Mood, Prompter, State};
 use concat_host::speaker::Speaker;
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
-use crate::doc_view;
 use crate::host::Shell;
 use crate::panes::Msg;
 use crate::studio::Studio;
@@ -51,9 +49,6 @@ pub enum PrompterMsg {
     /// Lays the voice on the timeline, the window having said so.
     Lay,
 }
-
-/// Where the voice effect of the episodes lives, when the project has it.
-const VOICE_EFFECT: &str = "icebug.voix";
 
 /// The prompter, while it is up.
 struct Run {
@@ -532,7 +527,7 @@ impl PrompterPane {
             .unwrap_or_default();
         if !prompter.script.planned {
             match prompter.finish(stamp) {
-                Ok(Finished::Parts(parts)) => lay_parts(studio, parts),
+                Ok(Finished::Parts(parts)) => lay::lay(studio, parts),
                 Ok(Finished::Fitted) => {}
                 Err(error) => studio.notify(&error, true),
             }
@@ -721,123 +716,5 @@ fn show(prompter: &Prompter, run: &mut Run, shown: &Shown<'_>) {
     shown.set_pictured(prompter.script.planned);
     if shown.get_sheet() == PrompterSheet::Rows {
         shown.set_rows(rows(prompter));
-    }
-}
-
-/// A block of the template a part is for: "NIVEAU 1" for "Niveau 1, la
-/// rumeur".
-fn plain(text: &str) -> String {
-    text.to_lowercase()
-        .chars()
-        .filter_map(|c| match c {
-            'à' | 'â' | 'ä' => Some('a'),
-            'é' | 'è' | 'ê' | 'ë' => Some('e'),
-            'î' | 'ï' => Some('i'),
-            'ô' | 'ö' => Some('o'),
-            'ù' | 'û' | 'ü' => Some('u'),
-            'ç' => Some('c'),
-            '\'' | '’' => Some(' '),
-            c if c.is_alphanumeric() || c == ' ' => Some(c),
-            _ => None,
-        })
-        .collect::<String>()
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-/// The lane a voice goes on: the lowest without a picture on it that is
-/// free from `start` to `end`.
-fn voice_lane(doc: &Model, start: f64, end: f64) -> Option<LaneId> {
-    doc_view::lanes(doc).into_iter().find(|lane| {
-        doc_view::on_lane(doc, *lane).all(|(_, item)| {
-            !doc_view::kind(doc, item).is_visual()
-                && (doc_view::end_s(item) <= start || doc_view::start_s(item) >= end)
-        })
-    })
-}
-
-/// Lays each part of a voice down: under the block of the timeline that has
-/// its name, or one after the other from the playhead.
-fn lay_parts(studio: &mut Studio, parts: Vec<(String, PathBuf)>) {
-    let name = |number: usize| format!("Voix {} ", number + 1);
-    // The voice of the time before is taken off first; its files stay, and
-    // undo brings it back.
-    let before: Vec<MediaId> = doc_view::bin(studio.committed())
-        .filter(|(_, media)| {
-            parts.iter().enumerate().any(|(number, (_, path))| {
-                media.name.starts_with(&name(number))
-                    && Path::new(&media.path).parent() == path.parent()
-            })
-        })
-        .map(|(id, _)| id)
-        .collect();
-    for media in before {
-        studio.apply(Command::RemoveMedia { media });
-    }
-    let mut next = f64::from(studio.playhead.max(0.0));
-    let mut laid = 0;
-    for (number, (title, path)) in parts.iter().enumerate() {
-        let summary = match media::probe(&path.to_string_lossy()) {
-            Ok(summary) => summary,
-            Err(error) => {
-                studio.notify(&error, true);
-                continue;
-            }
-        };
-        let wanted = plain(title);
-        let block = doc_view::items(studio.committed())
-            .into_iter()
-            .filter(|(_, item)| {
-                let name = plain(&item.name);
-                name.len() > 2 && (wanted == name || wanted.starts_with(&format!("{name} ")))
-            })
-            .map(|(_, item)| doc_view::start_s(item))
-            .fold(None, |first: Option<f64>, start| {
-                Some(first.map_or(start, |first| first.min(start)))
-            });
-        let created = studio.apply(Command::AddMedia {
-            media: concat_doc::model::Media {
-                name: format!("{}{title}", name(number)).trim_end().to_owned(),
-                ..summary.to_new_media()
-            },
-        });
-        let Some(media) = created.and_then(|id| id.typed::<MediaId>()).or_else(|| {
-            doc_view::media_at_path(studio.committed(), &summary.path).map(|(id, _)| id)
-        }) else {
-            continue;
-        };
-        let start = block.unwrap_or(next);
-        let end = start + summary.duration.unwrap_or(0.0);
-        let at = doc_view::tick(start);
-        let clip = studio
-            .apply(match voice_lane(studio.committed(), start, end) {
-                Some(lane) => Command::AddClip {
-                    media,
-                    lane,
-                    start: at,
-                    ripple: false,
-                },
-                None => Command::AddClipAtFirstFree { media, start: at },
-            })
-            .and_then(|id| id.typed::<ItemId>());
-        if let Some(item) = clip
-            && concat_effects::Catalogue::builtin()
-                .get(VOICE_EFFECT)
-                .is_some()
-        {
-            studio.apply(Command::UpdateClip {
-                item,
-                patch: ItemPatch {
-                    filters: Some(vec![doc_view::new_effect(VOICE_EFFECT)]),
-                    ..ItemPatch::default()
-                },
-            });
-        }
-        next = end + 1.0;
-        laid += 1;
-    }
-    if laid > 0 {
-        studio.notify("Ta voix est sur la timeline.", false);
     }
 }
